@@ -82,13 +82,14 @@ public class PrinterService {
         if (existing.isPresent()) {
             InventoryAdjustment prior = existing.get();
             if (!prior.getPrinterId().equals(printerId) || !"REFILL".equals(prior.getAdjustmentType())
-                    || !prior.getPaperSize().equals(request.paperSize().name()))
+                    || !prior.getPaperSize().equals(request.paperSize().name()) || prior.getQuantityDelta() != request.sheets())
                 throw new InventoryConflictException("Idempotency key was already used for another adjustment");
             return toAdjustmentResponse(prior);
         }
         PrinterRecord printer = findPrinter(printerId);
         if (!supports(printer, request.paperSize())) throw new PrinterValidationException("Printer does not support this paper size");
         PaperInventory stock = inventory.findByPrinterIdAndPaperSize(printerId, request.paperSize()).orElseGet(() -> newStock(printerId, request.paperSize()));
+        if (stock.getStockSheets() > 10_000_000 - request.sheets()) throw new PrinterValidationException("Paper stock exceeds supported maximum");
         stock.setStockSheets(Math.addExact(stock.getStockSheets(), request.sheets()));
         stock.setLowStockThreshold(request.lowStockThreshold());
         PaperInventory savedStock = inventory.save(stock);
@@ -99,11 +100,13 @@ public class PrinterService {
     }
 
     public AdjustmentResponse consume(UUID printerId, ConsumeRequest request) {
+        int expectedSheets = sheetsRequired(request.pages(), request.copies(), request.sides());
         var existing = adjustments.findByIdempotencyKey(request.idempotencyKey());
         if (existing.isPresent()) {
             InventoryAdjustment prior = existing.get();
             if (!prior.getPrinterId().equals(printerId) || !"CONSUMPTION".equals(prior.getAdjustmentType())
-                    || !request.orderId().equals(prior.getOrderId()) || !prior.getPaperSize().equals(request.paperSize().name()))
+                    || !request.orderId().equals(prior.getOrderId()) || !prior.getPaperSize().equals(request.paperSize().name())
+                    || prior.getQuantityDelta() != -expectedSheets)
                 throw new InventoryConflictException("Idempotency key was already used for another consumption");
             return toAdjustmentResponse(prior);
         }
@@ -111,6 +114,7 @@ public class PrinterService {
         if (!ready.ready()) throw new InventoryConflictException(String.join("; ", ready.reasons()));
         PaperInventory stock = inventory.findByPrinterIdAndPaperSize(printerId, request.paperSize()).orElseThrow();
         int used = ready.sheetsRequired();
+        if (used != expectedSheets) throw new IllegalStateException("Readiness sheet calculation mismatch");
         stock.setStockSheets(stock.getStockSheets() - used);
         PaperInventory savedStock = inventory.save(stock);
         InventoryAdjustment adjustment = newAdjustment(printerId, request.paperSize(), -used, "CONSUMPTION",
