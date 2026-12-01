@@ -107,7 +107,7 @@ public class PrinterService {
                 throw new InventoryConflictException("Idempotency key was already used for another consumption");
             return toAdjustmentResponse(prior);
         }
-        ReadinessResponse ready = readiness(printerId, new ReadinessRequest(request.pages(), request.copies(), request.paperSize(), request.sides(), false));
+        ReadinessResponse ready = readiness(printerId, new ReadinessRequest(request.pages(), request.copies(), request.paperSize(), request.sides(), request.color()));
         if (!ready.ready()) throw new InventoryConflictException(String.join("; ", ready.reasons()));
         PaperInventory stock = inventory.findByPrinterIdAndPaperSize(printerId, request.paperSize()).orElseThrow();
         int used = ready.sheetsRequired();
