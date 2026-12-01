@@ -100,6 +100,32 @@ class PrinterControllerIntegrationTest {
     }
 
     @Test
+    void refillIdempotencyPreventsDoubleStockAndRejectsChangedPayload() throws Exception {
+        PrinterResponse printer = createPrinter(registration(UUID.randomUUID()));
+        refill(printer.printerId(), "A4", 20, "same-refill-key");
+        refill(printer.printerId(), "A4", 20, "same-refill-key");
+        mvc.perform(get("/api/v1/printers/" + printer.printerId() + "/inventory").param("paperSize", "A4"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.stockSheets").value(20));
+        RefillRequest changed = new RefillRequest(PaperSize.A4, 25, 10, "same-refill-key", "shopkeeper", "Changed quantity");
+        mvc.perform(post("/api/v1/printers/" + printer.printerId() + "/inventory/refill")
+                .header("X-Printer-Admin-Key", KEY).contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(changed)))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void unsupportedPaperSizeBlocksReadiness() throws Exception {
+        RegisterPrinterRequest request = new RegisterPrinterRequest(UUID.randomUUID(), "A4 only", "Test model", true, true, List.of(PaperSize.A4));
+        PrinterResponse printer = createPrinter(request);
+        updateStatus(printer.printerId(), "ONLINE");
+        refill(printer.printerId(), "A4", 50, "refill-a4-only");
+        ReadinessRequest a3 = new ReadinessRequest(1, 1, PaperSize.A3, PrintSides.SIMPLEX, false);
+        mvc.perform(post("/api/v1/printers/" + printer.printerId() + "/readiness")
+                .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(a3)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.ready").value(false))
+                .andExpect(jsonPath("$.reasons[0]").value("Paper size is unsupported"));
+    }
+
+    @Test
     void shopPrinterListRequiresAdminKey() throws Exception {
         UUID shopId = UUID.randomUUID(); createPrinter(registration(shopId));
         mvc.perform(get("/api/v1/printers/shop/" + shopId)).andExpect(status().isUnauthorized());
